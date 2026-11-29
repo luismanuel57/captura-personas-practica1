@@ -2,12 +2,15 @@ package mx.edu.utc.capturapersonas.ui.screens
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.Geocoder
 import android.location.Location
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -28,17 +31,17 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
-import mx.edu.utc.capturapersonas.data.Persona
-import mx.edu.utc.capturapersonas.data.SupabaseRepository
-import mx.edu.utc.capturapersonas.ui.components.AppShapes
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.CancellationTokenSource
 import kotlinx.coroutines.launch
+import mx.edu.utc.capturapersonas.data.Persona
+import mx.edu.utc.capturapersonas.data.SupabaseRepository
+import mx.edu.utc.capturapersonas.ui.components.AppShapes
+import mx.edu.utc.capturapersonas.util.RegistroValidator
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
-import kotlin.math.abs
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -71,7 +74,7 @@ fun FormularioCompleto(
     
     var edad by remember { mutableStateOf(18f) }
     
-    var fechaNacimientoMillis by remember { mutableStateOf<Long?>(null) }
+    var fechaNacimientoMillis by remember { mutableStateOf<Long>(null) }
     var fechaNacimientoStr by remember { mutableStateOf("") }
     var showDatePicker by remember { mutableStateOf(false) }
     val datePickerState = rememberDatePickerState(
@@ -86,96 +89,124 @@ fun FormularioCompleto(
     var altitud by remember { mutableStateOf(0.0) }
     var localidad by remember { mutableStateOf("Obteniendo...") }
     
-    var fotoUri by remember { mutableStateOf<Uri?>(null) }
+    var fotoUri by remember { mutableStateOf<Uri>(null) }
     var guardando by remember { mutableStateOf(false) }
     var consentimientoAceptado by remember { mutableStateOf(false) }
-    
+    var camaraHabilitada by remember { mutableStateOf(true) }
+    var ubicacionHabilitada by remember { mutableStateOf(true) }
+
     val imageFile = remember { File(context.externalCacheDir, "temp_photo_${System.currentTimeMillis()}.jpg") }
     val cameraUri = remember { FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", imageFile) }
-    
-    val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> 
+
+    fun abrirAjustesApp() {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", context.packageName, null)
+        }
+        context.startActivity(intent)
+    }
+
+    val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
-            try {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            } catch (e: Exception) {}
             fotoUri = uri
         }
     }
-    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success -> 
-        if (success) {
-            fotoUri = cameraUri
+    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
+        if (success) fotoUri = cameraUri
+    }
+
+    fun obtenerUbicacionActual() {
+        obtenerUbicacion(context) { lat, lon, alt, loc ->
+            latitud = lat; longitud = lon; altitud = alt
+            if (loc.isNotBlank()) localidad = loc
         }
     }
-    
-    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { perms ->
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { perms ->
         val granted = perms[Manifest.permission.ACCESS_FINE_LOCATION] == true || perms[Manifest.permission.ACCESS_COARSE_LOCATION] == true
         if (granted) {
-            obtenerUbicacion(context) { lat, lon, alt, loc -> 
-                latitud = lat
-                longitud = lon
-                altitud = alt
-                if (loc != "Obteniendo..." && loc.isNotBlank()) {
-                    localidad = loc
-                }
-            }
-        }
-    }
-    
-    LaunchedEffect(consentimientoAceptado) {
-        if (!consentimientoAceptado) return@LaunchedEffect
-        val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION)
-        val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION)
-        if (fine == PackageManager.PERMISSION_GRANTED || coarse == PackageManager.PERMISSION_GRANTED) {
-            obtenerUbicacion(context) { lat, lon, alt, loc ->
-                latitud = lat
-                longitud = lon
-                altitud = alt
-                if (loc != "Obteniendo..." && loc.isNotBlank()) {
-                    localidad = loc
-                }
-            }
-        }
-    }
-    
-    fun solicitarPermisosNecesarios() {
-        val permissionsToRequest = mutableListOf<String>()
-        val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION)
-        val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION)
-        val camera = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA)
-        if (fine != PackageManager.PERMISSION_GRANTED) permissionsToRequest.add(Manifest.permission.ACCESS_FINE_LOCATION)
-        if (coarse != PackageManager.PERMISSION_GRANTED) permissionsToRequest.add(Manifest.permission.ACCESS_COARSE_LOCATION)
-        if (camera != PackageManager.PERMISSION_GRANTED) permissionsToRequest.add(Manifest.permission.CAMERA)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val media = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES)
-            if (media != PackageManager.PERMISSION_GRANTED) permissionsToRequest.add(Manifest.permission.READ_MEDIA_IMAGES)
+            ubicacionHabilitada = true
+            obtenerUbicacionActual()
         } else {
-            val storage = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE)
-            if (storage != PackageManager.PERMISSION_GRANTED) permissionsToRequest.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+            ubicacionHabilitada = false
+            localidad = "Ubicacin no autorizada"
+            scope.launch {
+                val result = snackbarHostState.showSnackbar(
+                    message = "Permiso de ubicacin denegado. La funcin de ubicacin se deshabilit.",
+                    actionLabel = "Ajustes",
+                    duration = SnackbarDuration.Long
+                )
+                if (result == SnackbarResult.ActionPerformed) abrirAjustesApp()
+            }
         }
-        if (permissionsToRequest.isNotEmpty()) permissionLauncher.launch(permissionsToRequest.toTypedArray())
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            camaraHabilitada = true
+            try { cameraLauncher.launch(cameraUri) } catch (_: Exception) {
+                scope.launch { snackbarHostState.showSnackbar("Error al abrir cmara") }
+            }
+        } else {
+            camaraHabilitada = false
+            scope.launch {
+                val result = snackbarHostState.showSnackbar(
+                    message = "Permiso de cmara denegado. La funcin de cmara se deshabilit.",
+                    actionLabel = "Ajustes",
+                    duration = SnackbarDuration.Long
+                )
+                if (result == SnackbarResult.ActionPerformed) abrirAjustesApp()
+            }
+        }
+    }
+
+    fun solicitarPermisoUbicacion() {
+        val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (fine || coarse) {
+            ubicacionHabilitada = true
+            obtenerUbicacionActual()
+        } else {
+            locationPermissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+        }
+    }
+
+    fun solicitarPermisoCamara() {
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            camaraHabilitada = true
+            try { cameraLauncher.launch(cameraUri) } catch (_: Exception) {
+                scope.launch { snackbarHostState.showSnackbar("Error al abrir cmara") }
+            }
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
     }
 
     fun validarTodo(): Boolean {
-        if (!consentimientoAceptado) { scope.launch { snackbarHostState.showSnackbar("Debes aceptar el aviso de privacidad antes de continuar") }; return false }
+        val errores = RegistroValidator.validarCamposObligatorios(
+            nombres, primerApellido, segundoApellido, estadoCivil, genero, gradoEstudios,
+            estacionSeleccionada, hobbiesSeleccionados.toList(), fechaNacimientoMillis, fotoUri != null, consentimientoAceptado
+        )
+        if (errores.isNotEmpty()) {
+            val msg = when {
+                "consentimiento" in errores -> "Debes aceptar el aviso de privacidad antes de continuar"
+                "foto" in errores -> "Debe seleccionar una fotografa"
+                "nombre" in errores -> "Todos los campos de nombre son obligatorios"
+                "hobbies" in errores -> "Debe seleccionar al menos un hobby"
+                "estadoCivil" in errores -> "Debe seleccionar estado civil"
+                "genero" in errores -> "Debe seleccionar gnero"
+                "gradoEstudios" in errores -> "Debe seleccionar grado de estudios"
+                "fechaNacimiento" in errores -> "Debe seleccionar fecha de nacimiento"
+                "estacion" in errores -> "Debe seleccionar estacin preferida"
+                else -> "Completa los campos obligatorios"
+            }
+            scope.launch { snackbarHostState.showSnackbar(msg) }
+            return false
+        }
         if (!repository.isConfigured()) { scope.launch { snackbarHostState.showSnackbar("Configura SUPABASE_URL y SUPABASE_ANON_KEY en local.properties") }; return false }
-        if (fotoUri == null) { scope.launch { snackbarHostState.showSnackbar("Debe seleccionar una fotografía") }; return false }
-        if (nombres.isBlank() || primerApellido.isBlank() || segundoApellido.isBlank()) { scope.launch { snackbarHostState.showSnackbar("Todos los campos de nombre son obligatorios") }; return false }
-        if (hobbiesSeleccionados.isEmpty()) { scope.launch { snackbarHostState.showSnackbar("Debe seleccionar al menos un hobby") }; return false }
-        if (estadoCivil.isBlank()) { scope.launch { snackbarHostState.showSnackbar("Debe seleccionar estado civil") }; return false }
-        if (genero.isBlank()) { scope.launch { snackbarHostState.showSnackbar("Debe seleccionar género") }; return false }
-        if (gradoEstudios.isBlank()) { scope.launch { snackbarHostState.showSnackbar("Debe seleccionar grado de estudios") }; return false }
-        if (fechaNacimientoMillis == null) { scope.launch { snackbarHostState.showSnackbar("Debe seleccionar fecha de nacimiento") }; return false }
-        if (estacionSeleccionada.isBlank()) { scope.launch { snackbarHostState.showSnackbar("Debe seleccionar estación preferida") }; return false }
-        val fechaSel = Date(fechaNacimientoMillis!!)
-        if (fechaSel.after(Date())) { scope.launch { snackbarHostState.showSnackbar("La fecha de nacimiento no puede ser futura") }; return false }
-        val calF = Calendar.getInstance().apply { time = fechaSel }
-        val calH = Calendar.getInstance()
-        var edadCalc = calH.get(Calendar.YEAR) - calF.get(Calendar.YEAR)
-        if (calH.get(Calendar.DAY_OF_YEAR) < calF.get(Calendar.DAY_OF_YEAR)) edadCalc--
-        if (abs(edadCalc.toFloat() - edad) > 0.5f) { scope.launch { snackbarHostState.showSnackbar("La fecha no coincide con edad seleccionada") }; return false }
+        val millis = fechaNacimientoMillis!!
+        if (!RegistroValidator.esFechaNacimientoValida(millis)) { scope.launch { snackbarHostState.showSnackbar("La fecha de nacimiento no puede ser futura") }; return false }
+        if (!RegistroValidator.coincideEdadConFechaNacimiento(edad.toInt(), millis)) { scope.launch { snackbarHostState.showSnackbar("La fecha no coincide con edad seleccionada") }; return false }
         return true
     }
     
@@ -199,7 +230,7 @@ fun FormularioCompleto(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = consentimientoAceptado, onCheckedChange = {
                             consentimientoAceptado = it
-                            if (it) solicitarPermisosNecesarios()
+                            if (it) solicitarPermisoUbicacion()
                         })
                         Text("Acepto el aviso de privacidad y autorizo el tratamiento de mis datos.")
                     }
@@ -218,29 +249,19 @@ fun FormularioCompleto(
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { 
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                galleryLauncher.launch("image/*")
-                            } else {
-                                galleryLauncher.launch("image/*")
-                            }
-                        }) { Icon(Icons.Default.PhotoLibrary, null); Spacer(Modifier.width(4.dp)); Text("GalerÃ­a") }
-                        Button(onClick = { 
-                            // Verificar permiso de cÃ¡mara
-                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                                try {
-                                    cameraLauncher.launch(cameraUri)
-                                } catch (e: Exception) {
-                                    scope.launch { snackbarHostState.showSnackbar("Error al abrir cÃ¡mara") }
-                                }
-                            } else {
-                                scope.launch { snackbarHostState.showSnackbar("Se requiere permiso de cÃ¡mara") }
-                            }
-                        }) { Icon(Icons.Default.CameraAlt, null); Spacer(Modifier.width(4.dp)); Text("CÃ¡mara") }
+                        Button(onClick = {
+                            galleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }) { Icon(Icons.Default.PhotoLibrary, null); Spacer(Modifier.width(4.dp)); Text("Galera") }
+                        Button(onClick = { solicitarPermisoCamara() }, enabled = camaraHabilitada) {
+                            Icon(Icons.Default.CameraAlt, null); Spacer(Modifier.width(4.dp)); Text("Cmara")
+                        }
+                    }
+                    if (!camaraHabilitada) {
+                        TextButton(onClick = { abrirAjustesApp() }) { Text("Cmara deshabilitada: abrir Ajustes") }
                     }
                 }
             }
-            
+
             // Datos personales
             Card(shape = AppShapes.large) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -352,7 +373,7 @@ fun FormularioCompleto(
                     onDismissRequest = { showDatePicker = false },
                     confirmButton = {
                         TextButton(onClick = {
-                            datePickerState.selectedDateMillis?.let { millis ->
+                            datePickerState.selectedDateMillis.let { millis ->
                                 // Ajustar por zona horaria UTC para evitar desfase de dÃ­a
                                 val calendar = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"))
                                 calendar.timeInMillis = millis
@@ -489,7 +510,7 @@ private fun obtenerUbicacion(context: Context, onLocationReceived: (Double,Doubl
                 geocoder.getFromLocation(loc.latitude, loc.longitude, 1) { addrs ->
                     val result = if (addrs.isNotEmpty()) {
                         val a = addrs[0]
-                        a.locality ?: a.subLocality ?: a.adminArea ?: a.featureName ?: ("Ubicaci?n m?s pr?xima: " + (a.thoroughfare ?: "Desconocida"))
+                        a.locality : a.subLocality : a.adminArea : a.featureName : ("Ubicacin ms prxima: " + (a.thoroughfare : "Desconocida"))
                     } else {
                         "Sin localidad - UbicaciÃ³n mÃ¡s prÃ³xima"
                     }
@@ -501,7 +522,7 @@ private fun obtenerUbicacion(context: Context, onLocationReceived: (Double,Doubl
                     val addrs = geocoder.getFromLocation(loc.latitude, loc.longitude, 1)
                     if (!addrs.isNullOrEmpty()) {
                         val a = addrs[0]
-                        a.locality ?: a.subLocality ?: a.adminArea ?: a.featureName ?: ("Ubicaci?n m?s pr?xima: " + (a.thoroughfare ?: "Desconocida"))
+                        a.locality : a.subLocality : a.adminArea : a.featureName : ("Ubicacin ms prxima: " + (a.thoroughfare : "Desconocida"))
                     } else "Sin localidad - UbicaciÃ³n mÃ¡s prÃ³xima"
                 }
             } catch (e: Exception) { "Error al obtener localidad" }

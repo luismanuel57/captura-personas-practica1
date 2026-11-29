@@ -18,12 +18,12 @@ val keystoreProperties = Properties().apply {
 
 android {
     namespace = "mx.edu.utc.capturapersonas"
-    compileSdk = 35
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "mx.edu.utc.capturapersonas"
         minSdk = 24
-        targetSdk = 35
+        targetSdk = 37
         versionCode = 1
         versionName = "1.0.0"
 
